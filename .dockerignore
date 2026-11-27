@@ -10,3 +10,5 @@ node_modules/
 Dockerfile
 .dockerignore
 map.json
+
+.env

@@ -98,7 +98,7 @@ crearea linkului public - sunt grupate in scripturi npm:
 | Comanda | Ce face |
 |---|---|
 | `npm run docker:stop` | sterge containerul `map` (nu da eroare daca nu exista) |
-| `npm run docker:start` | construieste imaginea locala si porneste containerul `map` pe portul 8080 |
+| `npm run docker:start` | construieste imaginea locala si porneste containerul `map` pe portul 8080, cu variabilele din fisierul local `.env` (vezi sectiunea despre ruta administrativa) |
 | `npm run tunnel` | porneste tunelul Cloudflare si afiseaza adresa publica |
 | `npm run share` | le executa pe toate trei, in ordine |
 
@@ -108,6 +108,55 @@ Tunelul ruleaza pana la Ctrl+C; containerul se opreste separat, cu `npm run dock
 
 ```
 docker rm -f map
+```
+
+### Ruta administrativa `/admin/stats` (extensie)
+
+Ruta este protejata cu HTTP Basic. Credentialele se citesc din variabilele de mediu `ADMIN_USER` si
+`ADMIN_PASSWORD`, la fiecare cerere. Nu exista valori implicite si nu sunt scrise in cod: daca
+variabilele lipsesc, orice cerere primeste 401.
+
+Fara Docker:
+
+```
+ADMIN_USER=admin ADMIN_PASSWORD=parola npm start
+```
+
+Cu Docker (valorile se dau la pornire, nu se pun in imagine):
+
+```
+docker run -d -p 8080:8080 -e ADMIN_USER=admin -e ADMIN_PASSWORD=parola --name map catalog-note-map
+```
+
+`admin` si `parola` sunt doar exemple. Pentru `npm run docker:start` si `npm run share`, scriptul citeste
+variabilele dintr-un fisier local `.env` (`--env-file .env`), cu cate o variabila pe linie:
+
+```
+ADMIN_USER=admin
+ADMIN_PASSWORD=parola
+```
+
+Fisierul `.env` este ignorat de Git si de Docker si nu se comite niciodata.
+
+Verificare:
+
+```
+curl -i http://localhost:8080/admin/stats                  # 401
+curl -i -u admin:gresit http://localhost:8080/admin/stats  # 401
+curl -i -u admin:parola http://localhost:8080/admin/stats  # 200
+```
+
+Raspuns `200 OK` (numarul de studenti, de note, de discipline distincte si media tuturor notelor,
+`null` daca nu exista nicio nota):
+
+```json
+{"students": 2, "grades": 3, "subjects": 2, "average": 9}
+```
+
+Raspuns `401 Unauthorized`, cu antetul `WWW-Authenticate: Basic realm="admin"`:
+
+```json
+{"error": "unauthorized", "message": "valid admin credentials are required"}
 ```
 
 ## Testare
@@ -130,6 +179,7 @@ npm test
 | `/grades` | POST | Adauga o nota. Corp: `{"student_id","subject","grade"}`. 404 daca studentul nu exista, 409 la a 6-a nota la aceeasi disciplina |
 | `/students/{id}/grades` | GET | Notele studentului si media generala: `{"grades":[...],"average":<n>}` |
 | `/report?subject=` | GET | `{"subject","average","min","max","count"}` pe tot catalogul |
+| `/admin/stats` | GET | Statistici globale `{"students","grades","subjects","average"}`. Cere HTTP Basic (`ADMIN_USER`, `ADMIN_PASSWORD`), altfel 401 |
 
 Exemple complete de cereri si raspunsuri sunt in sectiunea urmatoare.
 
@@ -233,6 +283,7 @@ Orice eroare are forma `{"error": "<cod>", "message": "<explicatie>"}`.
 | Camp lipsa, de tip gresit sau in afara limitelor; JSON invalid; `subject` lipsa la `/report` | 400 | `validation` | `{"student_id": 1, "subject": "MAP", "grade": 11}` |
 | Student inexistent | 404 | `not_found` | `{"student_id": 99, "subject": "MAP", "grade": 9}` |
 | A 6-a nota la aceeasi disciplina, aceluiasi student | 409 | `conflict` | a 6-a cerere cu `{"student_id": 1, "subject": "MAP", "grade": 8}` |
+| `/admin/stats` fara credentiale, cu credentiale gresite sau cand variabilele lipsesc | 401 | `unauthorized` | `curl http://localhost:8080/admin/stats` |
 
 Raspunsurile corespunzatoare:
 
@@ -262,3 +313,7 @@ Raspunsurile corespunzatoare:
   reprezentarea in virgula mobila.
 - **Disciplinele sunt sensibile la majuscule:** `MAP` si `map` sunt discipline diferite.
 - **JSON invalid** primeste tot raspunsul standard `{"error":"validation","message":...}`, cu cod 400.
+- **Autentificare administrativa fara biblioteci externe.** `isAdmin` (`src/app.ts`) decodeaza antetul
+  `Authorization: Basic`, desparte la primul `:` (parola poate contine `:`) si compara utilizatorul si parola
+  cu `safeEqual`, care face hash SHA-256 la ambele parti si foloseste `timingSafeEqual`, pentru timp de
+  comparare constant. Variabilele se citesc la fiecare cerere si nu au valori implicite.

@@ -2,6 +2,8 @@
 // Implements only the common contract: /health, /version, / and /reset.
 // Add the routes required by your assigned theme in this file or in separate modules.
 
+import { createHash, timingSafeEqual } from 'node:crypto';
+
 import express, {
   type ErrorRequestHandler,
   type Express,
@@ -82,6 +84,33 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0;
+}
+
+// Hash both sides first so the comparison has a fixed length and runs in constant time.
+function safeEqual(a: string, b: string): boolean {
+  const hash = (value: string) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(hash(a), hash(b));
+}
+
+/**
+ * HTTP Basic check against ADMIN_USER / ADMIN_PASSWORD, read on every request.
+ * There are no defaults: if either variable is unset, nobody gets in.
+ */
+function isAdmin(req: Request): boolean {
+  const expectedUser = process.env.ADMIN_USER;
+  const expectedPassword = process.env.ADMIN_PASSWORD;
+  if (!expectedUser || !expectedPassword) return false;
+
+  const header = req.headers.authorization;
+  if (typeof header !== 'string' || !header.startsWith('Basic ')) return false;
+
+  const decoded = Buffer.from(header.slice('Basic '.length), 'base64').toString('utf8');
+  const separator = decoded.indexOf(':'); // the password may itself contain ':'
+  if (separator < 0) return false;
+
+  const userOk = safeEqual(decoded.slice(0, separator), expectedUser);
+  const passwordOk = safeEqual(decoded.slice(separator + 1), expectedPassword);
+  return userOk && passwordOk;
 }
 
 function uptimeSeconds(): number {
@@ -201,6 +230,21 @@ export function createApp(): Express {
       min: values.length ? Math.min(...values) : null,
       max: values.length ? Math.max(...values) : null,
       count: values.length,
+    });
+  });
+
+  app.get('/admin/stats', (req: Request, res: Response) => {
+    if (!isAdmin(req)) {
+      res.set('WWW-Authenticate', 'Basic realm="admin"');
+      sendError(res, 401, 'unauthorized', 'valid admin credentials are required');
+      return;
+    }
+    const values = store.grades.map((entry) => entry.grade);
+    res.json({
+      students: store.students.size,
+      grades: store.grades.length,
+      subjects: new Set(store.grades.map((entry) => entry.subject)).size,
+      average: roundedAverage(values),
     });
   });
 

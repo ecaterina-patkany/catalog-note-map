@@ -259,3 +259,70 @@ describe('roundedAverage', () => {
     expect(roundedAverage([])).toBeNull();
   });
 });
+
+describe('admin stats', () => {
+  const basic = (user: string, password: string) =>
+    `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`;
+
+  beforeEach(async () => {
+    process.env.ADMIN_USER = 'admin';
+    process.env.ADMIN_PASSWORD = 's3cret:with:colons';
+    await request(app).post('/reset');
+  });
+
+  it('rejects a request without credentials', async () => {
+    const response = await request(app).get('/admin/stats');
+    expect(response.status).toBe(401);
+    expect(response.body.error).toBe('unauthorized');
+    expect(response.headers['www-authenticate']).toMatch(/^Basic/);
+  });
+
+  it('rejects a wrong password and a wrong user', async () => {
+    const badPassword = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', basic('admin', 'nope'));
+    const badUser = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', basic('root', 's3cret:with:colons'));
+    expect(badPassword.status).toBe(401);
+    expect(badUser.status).toBe(401);
+  });
+
+  it('rejects a malformed Authorization header', async () => {
+    const wrongScheme = await request(app).get('/admin/stats').set('Authorization', 'Bearer abc');
+    const noColon = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', `Basic ${Buffer.from('admin').toString('base64')}`);
+    expect(wrongScheme.status).toBe(401);
+    expect(noColon.status).toBe(401);
+  });
+
+  it('returns the global statistics with valid credentials', async () => {
+    await addStudent();
+    await addStudent('Ana', '1A');
+    await addGrade(1, 'MAP', 9);
+    await addGrade(2, 'MAP', 10);
+    await addGrade(2, 'POO', 8);
+    const response = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', basic('admin', 's3cret:with:colons'));
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ students: 2, grades: 3, subjects: 2, average: 9 });
+  });
+
+  it('returns empty statistics on an empty catalog', async () => {
+    const response = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', basic('admin', 's3cret:with:colons'));
+    expect(response.body).toEqual({ students: 0, grades: 0, subjects: 0, average: null });
+  });
+
+  it('locks everyone out when the variables are not set', async () => {
+    delete process.env.ADMIN_USER;
+    delete process.env.ADMIN_PASSWORD;
+    const response = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', basic('', ''));
+    expect(response.status).toBe(401);
+  });
+});
