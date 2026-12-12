@@ -1,6 +1,5 @@
-// Starter skeleton for the MAP project.
-// Implements only the common contract: /health, /version, / and /reset.
-// Add the routes required by your assigned theme in this file or in separate modules.
+// Catalog Note service (MAP project, theme 3): common contract, student/grade routes,
+// reports and the protected /admin/stats route. All state lives in the in-memory Store.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 
@@ -264,15 +263,16 @@ export function createApp(): Express {
   app.get('/', (_req: Request, res: Response) => {
     res.type('html').send(
       `<!DOCTYPE html>
-          <html lang="ro"><head><meta charset="utf-8"><title>${APP_NAME}</title></head>
-            <body>
-              <h1>${APP_NAME}</h1>
-              <p>Autor: PATKANY ECATERINA, grupa 2.1</p>
-              <p>Tema: 3</p>
-              <p>Versiune: ${APP_VERSION}, commit ${shortCommit()}</p>
-            </body>
-        </html>
-    `);
+<html lang="ro">
+  <head><meta charset="utf-8"><title>${APP_NAME}</title></head>
+  <body>
+    <h1>${APP_NAME}</h1>
+    <p>Autor: Patkany Ecaterina, grupa 2.1</p>
+    <p>Tema: 3</p>
+    <p>Versiune: ${APP_VERSION}, commit ${shortCommit()}</p>
+  </body>
+</html>
+`);
   });
 
   app.use((_req: Request, res: Response) => {
