@@ -1,9 +1,18 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import request from 'supertest';
 
 import { APP_NAME, createApp, roundedAverage, store } from '../src/app.js';
 
 const app = createApp();
+
+// Tests below set these variables; put the environment back so test order never matters.
+const originalEnv = { ...process.env };
+afterEach(() => {
+  for (const key of ['APP_COMMIT', 'ADMIN_USER', 'ADMIN_PASSWORD']) {
+    if (originalEnv[key] === undefined) delete process.env[key];
+    else process.env[key] = originalEnv[key];
+  }
+});
 
 describe('common contract', () => {
   it('health returns ok', async () => {
@@ -50,6 +59,14 @@ describe('common contract', () => {
     const response = await request(app).get('/');
     expect(response.status).toBe(200);
     expect(response.headers['content-type']).toMatch(/text\/html/);
+  });
+
+  it('an oversized body still gets the standard error format', async () => {
+    const response = await request(app)
+      .post('/students')
+      .send({ name: 'x'.repeat(200_000), group: '1A' });
+    expect(response.status).toBe(400);
+    expect(response.body.error).toBe('validation');
   });
 
   it('unknown route returns not found', async () => {
@@ -105,6 +122,15 @@ describe('students', () => {
     expect(response.body.error).toBe('validation');
   });
 
+  it('stores the name and group without surrounding whitespace', async () => {
+    const response = await addStudent('  Ana Pop ', ' 1A  ');
+    expect(response.body).toEqual({ id: 1, name: 'Ana Pop', group: '1A' });
+  });
+
+  it('rejects a whitespace-only name', async () => {
+    expect((await addStudent('   ', '1A')).status).toBe(400);
+  });
+
   it('lists students ordered by name, ties by id', async () => {
     await addStudent('Zoe', '1A');
     await addStudent('Ana', '1A');
@@ -151,6 +177,18 @@ describe('grades', () => {
     expect((await addGrade(1, '', 5)).status).toBe(400);
     expect((await addGrade(1, 'x'.repeat(101), 5)).status).toBe(400);
     expect((await addGrade(1, 'x'.repeat(100), 5)).status).toBe(201);
+  });
+
+  it('rejects a whitespace-only subject and trims the stored one', async () => {
+    expect((await addGrade(1, '   ', 5)).status).toBe(400);
+    const created = await addGrade(1, ' MAP ', 5);
+    expect(created.status).toBe(201);
+    expect(created.body.subject).toBe('MAP');
+  });
+
+  it('counts "MAP " and "MAP" as the same subject for the limit', async () => {
+    for (let i = 0; i < 5; i++) await addGrade(1, i % 2 ? 'MAP ' : 'MAP', 8);
+    expect((await addGrade(1, 'MAP', 8)).status).toBe(409);
   });
 
   it('rejects a missing or non-integer student_id', async () => {
@@ -242,6 +280,12 @@ describe('subject report', () => {
     expect(response.body).toEqual({ subject: 'MAP', average: null, min: null, max: null, count: 0 });
   });
 
+  it('finds grades when the query subject has surrounding spaces', async () => {
+    await addGrade(1, 'MAP', 7);
+    const response = await request(app).get('/report').query({ subject: ' MAP ' });
+    expect(response.body).toEqual({ subject: 'MAP', average: 7, min: 7, max: 7, count: 1 });
+  });
+
   it('requires the subject parameter', async () => {
     const response = await request(app).get('/report');
     expect(response.status).toBe(400);
@@ -286,6 +330,13 @@ describe('admin stats', () => {
       .set('Authorization', basic('root', 's3cret:with:colons'));
     expect(badPassword.status).toBe(401);
     expect(badUser.status).toBe(401);
+  });
+
+  it('accepts the Basic scheme name in any letter case', async () => {
+    const response = await request(app)
+      .get('/admin/stats')
+      .set('Authorization', basic('admin', 's3cret:with:colons').replace('Basic', 'basic'));
+    expect(response.status).toBe(200);
   });
 
   it('rejects a malformed Authorization header', async () => {

@@ -102,7 +102,7 @@ function isAdmin(req: Request): boolean {
   if (!expectedUser || !expectedPassword) return false;
 
   const header = req.headers.authorization;
-  if (typeof header !== 'string' || !header.startsWith('Basic ')) return false;
+  if (typeof header !== 'string' || !/^basic /i.test(header)) return false; // auth scheme names are case-insensitive
 
   const decoded = Buffer.from(header.slice('Basic '.length), 'base64').toString('utf8');
   const separator = decoded.indexOf(':'); // the password may itself contain ':'
@@ -140,7 +140,11 @@ export function createApp(): Express {
       sendError(res, 400, 'validation', 'name and group are required non-empty strings');
       return;
     }
-    const student: Student = { id: store.nextStudentId++, name: body.name, group: body.group };
+    const student: Student = {
+      id: store.nextStudentId++,
+      name: body.name.trim(),
+      group: body.group.trim(),
+    };
     store.students.set(student.id, student);
     res.status(201).json(student);
   });
@@ -159,7 +163,9 @@ export function createApp(): Express {
       sendError(res, 400, 'validation', 'student_id, subject and grade are required');
       return;
     }
-    const { student_id: studentId, subject, grade } = body;
+    const { student_id: studentId, grade } = body;
+    // Surrounding whitespace is not part of the subject: "MAP " and "MAP" are the same subject.
+    const subject = typeof body.subject === 'string' ? body.subject.trim() : body.subject;
     if (typeof studentId !== 'number' || !Number.isInteger(studentId)) {
       sendError(res, 400, 'validation', 'student_id must be an integer');
       return;
@@ -218,7 +224,8 @@ export function createApp(): Express {
   });
 
   app.get('/report', (req: Request, res: Response) => {
-    const subject = req.query.subject;
+    const rawSubject = req.query.subject;
+    const subject = typeof rawSubject === 'string' ? rawSubject.trim() : rawSubject;
     if (typeof subject !== 'string' || subject.length < 1 || subject.length > MAX_SUBJECT_LENGTH) {
       sendError(res, 400, 'validation', `subject is required, 1-${MAX_SUBJECT_LENGTH} characters`);
       return;
@@ -227,8 +234,9 @@ export function createApp(): Express {
     res.json({
       subject,
       average: roundedAverage(values),
-      min: values.length ? Math.min(...values) : null,
-      max: values.length ? Math.max(...values) : null,
+      // reduce instead of Math.min(...values): spreading a huge array can overflow the call stack.
+      min: values.length ? values.reduce((a, b) => Math.min(a, b)) : null,
+      max: values.length ? values.reduce((a, b) => Math.max(a, b)) : null,
       count: values.length,
     });
   });
@@ -280,6 +288,21 @@ export function createApp(): Express {
     next(err);
   };
   app.use(jsonErrorHandler);
+
+  // Last resort: anything else (e.g. a body over the size limit) still uses the standard format.
+  const fallbackErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    const isClientError = typeof err?.status === 'number' && err.status >= 400 && err.status < 500;
+    if (isClientError) {
+      sendError(res, 400, 'validation', 'request could not be processed');
+    } else {
+      sendError(res, 500, 'internal', 'unexpected server error');
+    }
+  };
+  app.use(fallbackErrorHandler);
 
   return app;
 }
