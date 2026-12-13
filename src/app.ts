@@ -1,5 +1,6 @@
 // Catalog Note service (MAP project, theme 3): common contract, student/grade routes,
-// reports and the protected /admin/stats route. All state lives in the in-memory Store.
+// reports and the protected /admin/stats route. All state lives in the in-memory Store;
+// when an object store is configured (src/storage.ts) every change is also saved there.
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 
@@ -7,8 +8,11 @@ import express, {
   type ErrorRequestHandler,
   type Express,
   type Request,
+  type RequestHandler,
   type Response,
 } from 'express';
+
+import { PersistenceError, type Persistence, type Snapshot } from './storage.js';
 
 export const APP_NAME = 'catalog-note-map';
 export const APP_VERSION = '0.1.0';
@@ -35,7 +39,7 @@ export interface Grade {
 
 /**
  * Holds the application data in memory.
- * Everything is lost when the container restarts.
+ * Without a configured object store, everything is lost when the container restarts.
  */
 export class Store {
   nextStudentId = 1;
@@ -48,6 +52,22 @@ export class Store {
     this.nextGradeId = 1;
     this.students.clear();
     this.grades = [];
+  }
+
+  toSnapshot(): Snapshot {
+    return {
+      nextStudentId: this.nextStudentId,
+      nextGradeId: this.nextGradeId,
+      students: [...this.students.values()],
+      grades: [...this.grades],
+    };
+  }
+
+  restore(snapshot: Snapshot): void {
+    this.nextStudentId = snapshot.nextStudentId;
+    this.nextGradeId = snapshot.nextGradeId;
+    this.students = new Map(snapshot.students.map((student) => [student.id, student]));
+    this.grades = [...snapshot.grades];
   }
 }
 
@@ -116,9 +136,49 @@ function uptimeSeconds(): number {
   return Number((process.hrtime.bigint() - startedAt) / 1_000_000_000n);
 }
 
-export function createApp(): Express {
+export interface AppOptions {
+  /** Where to save the catalog after every change. Omit to keep data in memory only. */
+  persistence?: Persistence | null;
+}
+
+export function createApp(options: AppOptions = {}): Express {
+  const persistence = options.persistence ?? null;
   const app = express();
   app.use(express.json());
+
+  // Changes run one at a time, each including its save. Otherwise two requests could write
+  // their snapshots to the bucket out of order, or one could roll back the other's change.
+  let queueTail: Promise<void> = Promise.resolve();
+  function exclusive(task: () => Promise<void>): Promise<void> {
+    const run = queueTail.then(task);
+    queueTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  /** Applies a change in memory and saves it. If the save fails, the change is undone. */
+  async function commit<T>(apply: () => T): Promise<T> {
+    const before = store.toSnapshot();
+    const result = apply();
+    if (persistence) {
+      try {
+        await persistence.save(store.toSnapshot());
+      } catch (err) {
+        store.restore(before);
+        throw new PersistenceError(err);
+      }
+    }
+    return result;
+  }
+
+  /** Wraps a route that changes data: serialized, and errors go to the error handlers. */
+  function mutating(handler: (req: Request, res: Response) => Promise<void>): RequestHandler {
+    return (req, res, next) => {
+      exclusive(() => handler(req, res)).catch(next);
+    };
+  }
 
   app.get('/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok', uptime_seconds: uptimeSeconds() });
@@ -133,20 +193,21 @@ export function createApp(): Express {
     });
   });
 
-  app.post('/students', (req: Request, res: Response) => {
+  app.post('/students', mutating(async (req: Request, res: Response) => {
     const body: unknown = req.body;
     if (!isPlainObject(body) || !isNonEmptyString(body.name) || !isNonEmptyString(body.group)) {
       sendError(res, 400, 'validation', 'name and group are required non-empty strings');
       return;
     }
-    const student: Student = {
-      id: store.nextStudentId++,
-      name: body.name.trim(),
-      group: body.group.trim(),
-    };
-    store.students.set(student.id, student);
+    const name = body.name.trim();
+    const group = body.group.trim();
+    const student = await commit(() => {
+      const created: Student = { id: store.nextStudentId++, name, group };
+      store.students.set(created.id, created);
+      return created;
+    });
     res.status(201).json(student);
-  });
+  }));
 
   app.get('/students', (_req: Request, res: Response) => {
     const students = [...store.students.values()].sort((a, b) => {
@@ -156,7 +217,7 @@ export function createApp(): Express {
     res.json(students);
   });
 
-  app.post('/grades', (req: Request, res: Response) => {
+  app.post('/grades', mutating(async (req: Request, res: Response) => {
     const body: unknown = req.body;
     if (!isPlainObject(body)) {
       sendError(res, 400, 'validation', 'student_id, subject and grade are required');
@@ -202,15 +263,18 @@ export function createApp(): Express {
       );
       return;
     }
-    const created: Grade = {
-      id: store.nextGradeId++,
-      student_id: studentId,
-      subject,
-      grade,
-    };
-    store.grades.push(created);
+    const created = await commit(() => {
+      const entry: Grade = {
+        id: store.nextGradeId++,
+        student_id: studentId,
+        subject,
+        grade,
+      };
+      store.grades.push(entry);
+      return entry;
+    });
     res.status(201).json(created);
-  });
+  }));
 
   app.get('/students/:id/grades', (req: Request, res: Response) => {
     const id = /^\d+$/.test(req.params.id) ? Number(req.params.id) : NaN;
@@ -255,10 +319,10 @@ export function createApp(): Express {
     });
   });
 
-  app.post('/reset', (_req: Request, res: Response) => {
-    store.reset();
+  app.post('/reset', mutating(async (_req: Request, res: Response) => {
+    await commit(() => store.reset());
     res.status(204).send();
-  });
+  }));
 
   app.get('/', (_req: Request, res: Response) => {
     res.type('html').send(
@@ -293,6 +357,10 @@ export function createApp(): Express {
   const fallbackErrorHandler: ErrorRequestHandler = (err, _req, res, next) => {
     if (res.headersSent) {
       next(err);
+      return;
+    }
+    if (err instanceof PersistenceError) {
+      sendError(res, 500, 'internal', 'could not save data to the object store');
       return;
     }
     const isClientError = typeof err?.status === 'number' && err.status >= 400 && err.status < 500;
