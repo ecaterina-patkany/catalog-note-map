@@ -47,11 +47,11 @@ daca exista deja o copie locala, chiar daca este mai veche.
 ### Varianta 2 - imagine construita local
 
 ```
-docker build -t catalog-note-map --build-arg COMMIT=$(git rev-parse --short HEAD) .
+docker build -t catalog-note-map --build-arg COMMIT=$(git rev-parse --short HEAD) --build-arg BUILT_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) .
 docker run -d -p 8080:8080 --name map catalog-note-map
 ```
 
-Fara `--build-arg COMMIT=...`, ruta `/version` raporteaza `"commit":"dev"`.
+Fara `--build-arg COMMIT=...` si `--build-arg BUILT_AT=...`, ruta `/version` raporteaza `"commit":"dev"` si `"built_at":"unknown"`.
 
 ### Varianta 3 - fara Docker (Node 22)
 
