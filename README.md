@@ -159,6 +159,36 @@ Raspuns `401 Unauthorized`, cu antetul `WWW-Authenticate: Basic realm="admin"`:
 {"error": "unauthorized", "message": "valid admin credentials are required"}
 ```
 
+### Persistenta in Cloudflare R2 (extensie)
+
+Daca sunt setate cele patru variabile de mediu de mai jos, catalogul se salveaza intr-un bucket compatibil
+S3 (Cloudflare R2) si se reincarca la pornire, deci supravietuieste repornirii containerului. Fara ele,
+aplicatia functioneaza ca pana acum, doar in memorie.
+
+| Variabila | Ce contine |
+|---|---|
+| `S3_ENDPOINT` | adresa serviciului, de exemplu `https://<cont>.r2.cloudflarestorage.com` |
+| `S3_BUCKET` | numele bucket-ului |
+| `S3_ACCESS_KEY` | cheia de acces |
+| `S3_SECRET_KEY` | cheia secreta |
+
+Se pun in fisierul local `.env` (ignorat de Git si de Docker), la fel ca `ADMIN_USER` si `ADMIN_PASSWORD`,
+si se dau containerului la pornire, nu in imagine:
+
+```
+docker run -d -p 8080:8080 --env-file .env --name map catalog-note-map
+```
+
+Daca doar o parte dintre variabile este setata, aplicatia nu porneste si spune care lipsesc.
+
+Verificare: se creeaza date, se sterge containerul, se porneste altul cu aceleasi variabile.
+
+```
+curl -s -H "Content-Type: application/json" -d '{"name":"Ion Popescu","group":"1B"}' http://localhost:8080/students
+docker rm -f map && docker run -d -p 8080:8080 --env-file .env --name map catalog-note-map
+curl http://localhost:8080/students    # studentul este in continuare acolo
+```
+
 ## Testare
 
 ```
@@ -317,3 +347,13 @@ Raspunsurile corespunzatoare:
   `Authorization: Basic`, desparte la primul `:` (parola poate contine `:`) si compara utilizatorul si parola
   cu `safeEqual`, care face hash SHA-256 la ambele parti si foloseste `timingSafeEqual`, pentru timp de
   comparare constant. Variabilele se citesc la fiecare cerere si nu au valori implicite.
+- **Persistenta: un singur obiect JSON in bucket.** `src/storage.ts` salveaza tot catalogul (studenti, note si
+  contoarele de id-uri) in `catalog.json`. Se citeste o data, la pornire (`src/server.ts`), si se rescrie dupa
+  fiecare modificare. Alternativa, cate un obiect pe student sau pe nota, ar fi cerut mai multe cereri la fiecare
+  operatie si la incarcare, fara avantaj la o aplicatie atat de mica.
+- **Raspunsul vine dupa salvare.** `commit` (`src/app.ts`) aplica modificarea in memorie, o salveaza si abia apoi
+  raspunde, ca o repornire imediat dupa un `201` sa nu piarda nimic. Modificarile ruleaza una cate una, iar daca
+  salvarea esueaza modificarea se anuleaza si raspunsul este `500` in formatul standard de eroare.
+- **Biblioteca S3 obisnuita, nu una Cloudflare.** `S3Persistence` foloseste `@aws-sdk/client-s3` cu adresa din
+  `S3_ENDPOINT`, deci merge cu orice depozit compatibil S3. Interfata `Persistence` permite testelor sa foloseasca
+  un depozit fals, in memorie, fara retea.
